@@ -20,10 +20,3 @@ export const mockNotifications = [
   { name: "Priya Nair", action: "started following you", time: "1 hour ago", avatar: developers[2].avatar, unread: true },
   { name: "Jordan Lee", action: "mentioned you in a comment", time: "3 hours ago", avatar: developers[1].avatar, unread: false },
 ];
-/** Central integration boundary. No routes or payload schemas are assumed until the backend contract is supplied. */
-export const api = {
-  configured: false,
-  async request<T>(_path: string, _options?: RequestInit): Promise<T> {
-    throw new Error("The Django API is not connected. This prototype uses local mock data.");
-  },
-};

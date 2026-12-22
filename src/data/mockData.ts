@@ -1,4 +1,14 @@
-export type Developer = { id: number; name: string; role: string; location: string; bio: string; skills: string[]; avatar: string; online?: boolean };
+export type Developer = {
+  id: number;
+  name: string;
+  username?: string;
+  role: string;
+  location: string;
+  bio: string;
+  skills: string[];
+  avatar: string;
+  online?: boolean;
+};
 export type Post = { id: number; author: Developer; time: string; content: string; tags: string[]; likes: number; comments: number; liked?: boolean };
 
 export const me: Developer = { id: 1, name: "Alex Morgan", role: "Backend Engineer at Vercel", location: "Brooklyn, NY", bio: "Building reliable systems and thoughtful developer tools. Currently exploring distributed databases and the edges of what's possible with TypeScript.", skills: ["Python", "Django", "PostgreSQL", "Redis", "AWS"], avatar: "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=160&h=160&fit=crop&crop=faces", online: true };

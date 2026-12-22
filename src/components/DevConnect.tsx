@@ -1,8 +1,12 @@
 
-import { useEffect, useMemo, useState } from "react";
+import Snippets from "@/components/Snippets";
+import Messaging from "@/components/Messaging";
+import { Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Bell,
+  Bookmark,
   Code2,
   Compass,
   Github,
@@ -15,15 +19,15 @@ import {
   X,
 } from "lucide-react";
 import {
-  developers,
   me,
-  mockNotifications,
   type Developer,
   type Post,
 } from "@/data/mockData";
 import {
   api,
   ApiError,
+  type BackendNotification,
+  type BackendComment,
   type BackendPost,
   type SessionUser,
   type UserProfile,
@@ -32,10 +36,14 @@ import {
 type Screen =
   | "landing"
   | "home"
+  | "search"
   | "discover"
   | "feed"
   | "profile"
+  | "public-profile"
+  | "snippets"
   | "notifications"
+  | "messages"
   | "auth";
 
 type RegistrationResponse = {
@@ -49,6 +57,8 @@ type RegistrationResponse = {
 
 type FeedPost = Post & {
   title: string;
+  bookmarked: boolean;
+  bookmarks: number;
 };
 
 function mapBackendPost(post: BackendPost): FeedPost {
@@ -72,6 +82,28 @@ function mapBackendPost(post: BackendPost): FeedPost {
     likes: post.likes_count,
     comments: post.comments_count,
     liked: post.is_liked,
+    bookmarked: post.is_bookmarked,
+    bookmarks: post.bookmarks_count,
+  };
+}
+
+function mapBackendDeveloper(user: UserProfile): Developer {
+  const fullName = `${user.first_name} ${user.last_name}`.trim();
+
+  const roleParts = [
+    user.profile?.job_title,
+    user.profile?.company,
+  ].filter(Boolean);
+
+  return {
+    id: user.id,
+    name: fullName || user.username,
+    username: user.username,
+    role: roleParts.length ? roleParts.join(" at ") : "Developer",
+    location: user.location || "",
+    bio: user.bio || "",
+    skills: user.profile?.skills || [],
+    avatar: user.avatar || "",
   };
 }
 
@@ -80,9 +112,12 @@ const cx = (...values: (string | false | undefined)[]) =>
 
 const nav = [
   { id: "home" as const, label: "Overview", icon: Compass },
+  { id: "search" as const, label: "Search", icon: Search },
   { id: "discover" as const, label: "Discover", icon: Search },
   { id: "feed" as const, label: "Community", icon: Users },
+  { id: "snippets" as const, label: "Snippets", icon: Code2 },
   { id: "notifications" as const, label: "Notifications", icon: Bell },
+  { id: "messages" as const, label: "Messages", icon: MessageCircle },
 ];
 
 function Avatar({
@@ -167,15 +202,47 @@ function Title({
   );
 }
 
+
 function PostCard({
   post,
   onLike,
+  onBookmark,
+  onToggleComments,
+  onSubmitComment,
+  onDeleteComment,
+  onLikeComment,
+  currentUserId,
+  likingCommentIds,
+  commentDraft,
+  onCommentDraftChange,
+  comments,
+  commentsExpanded,
+  commentsLoading,
+  commentSubmitting,
+  commentError,
   liking = false,
+  bookmarking = false,
 }: {
   post: FeedPost;
   onLike: (id: number) => void;
+  onBookmark: (id: number) => void;
+  onToggleComments: (id: number) => void;
+  onSubmitComment: (id: number) => void;
+  onDeleteComment: (id: number) => void;
+  currentUserId: number | null;
+  onLikeComment: (commentId: number) => void;
+  likingCommentIds: number[];
+  commentDraft: string;
+  onCommentDraftChange: (id: number, value: string) => void;
+  comments: BackendComment[];
+  commentsExpanded: boolean;
+  commentsLoading: boolean;
+  commentSubmitting: boolean;
+  commentError: string;
   liking?: boolean;
+  bookmarking?: boolean;
 }) {
+
   return (
     <article className="rounded-2xl border border-[#2b3244] bg-[#191f2d] p-5">
       <div className="flex items-center gap-3">
@@ -207,7 +274,7 @@ function PostCard({
         ))}
       </div>
 
-      <div className="mt-5 flex border-t border-[#2b3244] pt-4">
+      <div className="mt-5 flex items-center border-t border-[#2b3244] pt-4">
         <button
           onClick={() => onLike(post.id)}
           disabled={liking}
@@ -226,14 +293,138 @@ function PostCard({
           {post.likes} likes
         </button>
 
-        <span className="ml-6 flex items-center gap-2 text-xs text-[#929bad]">
+        <button
+          onClick={() => onToggleComments(post.id)}
+          className="ml-6 flex items-center gap-2 text-xs text-[#929bad] hover:text-[#aaa5ff]"
+        >
           <MessageCircle size={16} />
           {post.comments} comments
-        </span>
+        </button>
+
+        <button
+          onClick={() => onBookmark(post.id)}
+          disabled={bookmarking}
+          className={cx(
+            "ml-auto flex items-center gap-2 text-xs",
+            "disabled:cursor-not-allowed disabled:opacity-50",
+            post.bookmarked
+              ? "text-[#aaa5ff]"
+              : "text-[#929bad] hover:text-[#aaa5ff]",
+          )}
+        >
+          <Bookmark
+            size={16}
+            fill={post.bookmarked ? "currentColor" : "none"}
+          />
+          {post.bookmarks} bookmarks
+        </button>
       </div>
+
+      {commentsExpanded && (
+        <div className="mt-5 border-t border-[#2b3244] pt-5">
+          <h4 className="mb-4 text-sm font-semibold text-white">
+            Comments
+          </h4>
+
+          {commentsLoading ? (
+            <p className="text-xs text-[#929bad]">
+              Loading comments...
+            </p>
+          ) : comments.length === 0 ? (
+            <p className="text-xs text-[#929bad]">
+              No comments yet. Be the first to comment.
+            </p>
+          ) : (
+            <div className="space-y-4">
+              {comments.map((comment) => (
+                <div key={comment.id} className="flex gap-3">
+                  <div className="min-w-0 flex-1 rounded-xl bg-[#222a3a] p-3">
+                    <div className="mb-2 text-xs font-semibold text-white">
+                      {comment.author.username}
+                    </div>
+
+                    <p className="whitespace-pre-wrap text-sm leading-6 text-[#d1d6e1]">
+                      {comment.content}
+                    </p>
+
+                    <div className="mt-3 flex items-center justify-between">
+                      <span className="text-[10px] text-[#858fa3]">
+                        {new Date(comment.created_at).toLocaleString()}
+                      </span>
+
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => onLikeComment(comment.id)}
+                          disabled={likingCommentIds.includes(comment.id)}
+                          aria-label={comment.is_liked ? "Unlike comment" : "Like comment"}
+                          title={comment.is_liked ? "Unlike comment" : "Like comment"}
+                          className={`cursor-pointer transition-colors ${
+                            comment.is_liked
+                              ? "text-rose-500 hover:text-rose-400"
+                              : "text-[#aab4c5] hover:text-rose-400"
+                          } disabled:cursor-wait disabled:opacity-70`}
+                        >
+                          <Heart
+                            size={16}
+                            fill={comment.is_liked ? "currentColor" : "none"}
+                          />
+                        </button>
+
+                        <span className="text-xs text-[#858fa3]">
+                          {comment.likes_count}
+                        </span>
+
+                        {currentUserId === comment.author.id && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteComment(comment.id)}
+                            aria-label="Delete comment"
+                            title="Delete comment"
+                            className="text-rose-400 transition-colors hover:text-rose-300"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {commentError && (
+            <p className="mt-3 text-xs text-rose-400">
+              {commentError}
+            </p>
+          )}
+
+          <div className="mt-4">
+            <textarea
+              value={commentDraft}
+              onChange={(event) =>
+                onCommentDraftChange(post.id, event.target.value)
+              }
+              placeholder="Write a comment..."
+              rows={3}
+              className="w-full resize-none rounded-xl border border-[#343d51] bg-[#222a3a] p-3 text-sm text-white outline-none placeholder:text-[#778196] focus:border-[#aaa5ff]"
+            />
+
+            <button
+              onClick={() => onSubmitComment(post.id)}
+              disabled={commentSubmitting || !commentDraft.trim()}
+              className="mt-3 rounded-lg bg-[#aaa5ff] px-4 py-2 text-xs font-semibold text-[#191f2d] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {commentSubmitting ? "Posting..." : "Post comment"}
+            </button>
+          </div>
+        </div>
+      )}
     </article>
   );
 }
+
 
 function ProfileCard({
   user,
@@ -287,15 +478,19 @@ function ProfileCard({
 
 export default function DevConnect() {
   const [screen, setScreen] = useState<Screen>(() => {
-    const requestedScreen = window.location.hash.slice(1);
+    const requestedScreen = window.location.hash.slice(1).split("/")[0];
 
     const validScreens: Screen[] = [
       "landing",
       "home",
+      "search",
       "discover",
       "feed",
       "profile",
+      "public-profile",
+      "snippets",
       "notifications",
+      "messages",
       "auth",
     ];
 
@@ -311,8 +506,20 @@ export default function DevConnect() {
   const [feedError, setFeedError] = useState("");
   const [publishing, setPublishing] = useState(false);
   const [likingPostIds, setLikingPostIds] = useState<number[]>([]);
-  const [following, setFollowing] = useState<number[]>([4]);
-
+  const [bookmarkingPostIds, setBookmarkingPostIds] = useState<number[]>([]);
+  const [commentsByPost, setCommentsByPost] = useState<
+    Record<number, BackendComment[]>
+  >({});
+  const [loadingCommentsFor, setLoadingCommentsFor] = useState<number[]>([]);
+  const [submittingCommentFor, setSubmittingCommentFor] = useState<number[]>([]);
+  const [commentDrafts, setCommentDrafts] = useState<Record<number, string>>({});
+  const [commentErrors, setCommentErrors] = useState<Record<number, string>>({});
+  const [likingCommentIds, setLikingCommentIds] = useState<number[]>([]);
+  const [expandedCommentsFor, setExpandedCommentsFor] = useState<number[]>([]);
+  const [following, setFollowing] = useState<number[]>([]);
+  const [databaseDevelopers, setDatabaseDevelopers] = useState<Developer[]>([]);
+  const [developersLoading, setDevelopersLoading] = useState(true);
+  const [developersError, setDevelopersError] = useState("");
   const [composerTitle, setComposerTitle] = useState("");
   const [composer, setComposer] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -330,6 +537,13 @@ export default function DevConnect() {
 
   const [sessionUser, setSessionUser] = useState<SessionUser | null>(null);
   const [myProfile, setMyProfile] = useState<UserProfile | null>(null);
+  const [viewedProfile, setViewedProfile] = useState<UserProfile | null>(null);
+  const [viewedProfileLoading, setViewedProfileLoading] = useState(false);
+  const [viewedProfileError, setViewedProfileError] = useState("");
+  const [viewedProfileId, setViewedProfileId] = useState<number | null>(() => {
+    const match = window.location.hash.match(/^#public-profile\/(\d+)$/);
+    return match ? Number(match[1]) : null;
+  });
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState("");
   const [profileSaving, setProfileSaving] = useState(false);
@@ -347,7 +561,10 @@ export default function DevConnect() {
   );
 
   const [notice, setNotice] = useState("");
-  const [readAll, setReadAll] = useState(false);
+  const [notifications, setNotifications] = useState<BackendNotification[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsError, setNotificationsError] = useState("");
 
   useEffect(() => {
     if (!avatarPreview) return;
@@ -369,14 +586,17 @@ export default function DevConnect() {
         if (result.authenticated && result.user) {
           setSessionUser(result.user);
         } else {
-          const requestedScreen = window.location.hash.slice(1) as Screen;
+          const requestedScreen = window.location.hash.slice(1).split("/")[0] as Screen;
 
           const protectedScreens: Screen[] = [
             "home",
+            "search",
             "discover",
             "feed",
             "profile",
+            "public-profile",
             "notifications",
+            "messages",
           ];
 
           if (protectedScreens.includes(requestedScreen)) {
@@ -404,15 +624,25 @@ export default function DevConnect() {
 
   useEffect(() => {
     const handlePopState = () => {
-      const requestedScreen = window.location.hash.slice(1);
+      const currentHash = window.location.hash.slice(1);
+      const requestedScreen = currentHash.split("/")[0];
+
+      const profileMatch = currentHash.match(/^public-profile\/(\d+)$/);
+      const profileId = profileMatch ? Number(profileMatch[1]) : null;
+
+      setViewedProfileId(profileId);
 
       const validScreens: Screen[] = [
         "landing",
         "home",
+        "search",
         "discover",
         "feed",
         "profile",
+        "public-profile",
+        "snippets",
         "notifications",
+        "messages",
         "auth",
       ];
 
@@ -437,6 +667,7 @@ export default function DevConnect() {
       setMyProfile(null);
       setProfileError("");
       setProfileLoading(false);
+      setFollowing([]);
       return;
     }
 
@@ -449,21 +680,21 @@ export default function DevConnect() {
       try {
         const profile = await api.getMyProfile();
 
-        if (active) {
-          setMyProfile(profile);
+        if (!active) return;
 
-          setProfileName(
-            [profile.first_name, profile.last_name]
-              .filter(Boolean)
-              .join(" "),
-          );
+        setMyProfile(profile);
 
-          setProfileBio(profile.bio || "");
+        setProfileName(
+          [profile.first_name, profile.last_name]
+            .filter(Boolean)
+            .join(" "),
+        );
 
-          setProfileSkills(
-            profile.profile?.skills?.join(", ") || "",
-          );
-        }
+        setProfileBio(profile.bio || "");
+
+        setProfileSkills(
+          profile.profile?.skills?.join(", ") || "",
+        );
       } catch (error) {
         if (!active) return;
 
@@ -482,10 +713,84 @@ export default function DevConnect() {
       }
     };
 
+    const loadFollowing = async () => {
+      try {
+        const users = await api.getFollowing(sessionUser.id);
+
+        if (!active) return;
+
+        setFollowing(users.map((user) => user.id));
+      } catch (error) {
+        if (!active) return;
+
+        setFollowing([]);
+        console.error("Unable to load following list:", error);
+      }
+    };
+
     void loadMyProfile();
+    void loadFollowing();
 
     return () => {
       active = false;
+    };
+  }, [sessionUser]);
+
+  useEffect(() => {
+    if (!sessionUser) {
+      setNotifications([]);
+      setUnreadCount(0);
+      setNotificationsError("");
+      setNotificationsLoading(false);
+      return;
+    }
+
+    let active = true;
+    let isFirstLoad = true;
+
+    const loadNotifications = async () => {
+      if (isFirstLoad && active) {
+        setNotificationsLoading(true);
+      }
+
+      try {
+        const [allResponse, unreadResponse] = await Promise.all([
+          api.getNotifications(),
+          api.getUnreadNotifications(),
+        ]);
+
+        if (!active) return;
+
+        setNotifications(allResponse.results);
+        setUnreadCount(unreadResponse.count);
+        setNotificationsError("");
+      } catch (error) {
+        if (!active) return;
+
+        setNotificationsError(
+          error instanceof Error
+            ? error.message
+            : "Unable to load notifications.",
+        );
+
+        console.error("Unable to load notifications:", error);
+      } finally {
+        if (active && isFirstLoad) {
+          setNotificationsLoading(false);
+          isFirstLoad = false;
+        }
+      }
+    };
+
+    void loadNotifications();
+
+    const pollingInterval = window.setInterval(() => {
+      void loadNotifications();
+    }, 30000);
+
+    return () => {
+      active = false;
+      window.clearInterval(pollingInterval);
     };
   }, [sessionUser]);
 
@@ -524,10 +829,56 @@ export default function DevConnect() {
     };
   }, [sessionUser]);
 
+  useEffect(() => {
+    let active = true;
+
+    const loadDevelopers = async () => {
+      setDevelopersLoading(true);
+      setDevelopersError("");
+
+      try {
+        const response = await api.getUsers();
+
+        if (active) {
+          setDatabaseDevelopers(
+            response.results.map(mapBackendDeveloper),
+          );
+        }
+      } catch (error) {
+        if (active) {
+          setDevelopersError(
+            error instanceof Error
+              ? error.message
+              : "Unable to load developers.",
+          );
+        }
+      } finally {
+        if (active) {
+          setDevelopersLoading(false);
+        }
+      }
+    };
+
+    void loadDevelopers();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const availableSkills = useMemo(
+    () =>
+      Array.from(
+        new Set(databaseDevelopers.flatMap((developer) => developer.skills)),
+      ).sort((a, b) => a.localeCompare(b)),
+    [databaseDevelopers],
+  );
+
   const filtered = useMemo(
     () =>
-      developers.filter(
+      databaseDevelopers.filter(
         (developer) =>
+          developer.id !== sessionUser?.id &&
           `${developer.name} ${developer.role} ${developer.location} ${developer.skills.join(" ")}`
             .toLowerCase()
             .includes(search.toLowerCase()) &&
@@ -536,14 +887,113 @@ export default function DevConnect() {
               item.toLowerCase().includes(skill.toLowerCase()),
             )),
       ),
-    [search, skill],
+    [databaseDevelopers, sessionUser, search, skill],
   );
+
+  const searchResults = useMemo(() => {
+    const query = search.trim().toLowerCase();
+
+    if (!query) {
+      return {
+        developers: [],
+        posts: [],
+      };
+    }
+
+    const developers = databaseDevelopers.filter((developer) => {
+      const searchableText = [
+        developer.name,
+        developer.username || "",
+        developer.role,
+        developer.location,
+        developer.bio,
+        ...developer.skills,
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      return (
+        developer.id !== sessionUser?.id &&
+        searchableText.includes(query)
+      );
+    });
+
+    const matchingPosts = posts.filter((post) => {
+      const searchableText = [
+        post.title,
+        post.content,
+        ...post.tags,
+        post.author.name,
+        post.author.username || "",
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      return searchableText.includes(query);
+    });
+
+    return {
+      developers,
+      posts: matchingPosts,
+    };
+  }, [search, databaseDevelopers, posts, sessionUser]);
 
   const go = (next: Screen) => {
     window.history.pushState(null, "", `#${next}`);
     setScreen(next);
     setMenuOpen(false);
   };
+
+  const openDeveloperProfile = (userId: number) => {
+    setViewedProfileId(userId);
+    setViewedProfile(null);
+    setViewedProfileError("");
+    setViewedProfileLoading(true);
+
+    window.history.pushState(null, "", `#public-profile/${userId}`);
+    setScreen("public-profile");
+    setMenuOpen(false);
+  };
+
+  useEffect(() => {
+    if (screen !== "public-profile" || viewedProfileId === null) {
+      return;
+    }
+
+    let active = true;
+
+    const loadViewedProfile = async () => {
+      setViewedProfileLoading(true);
+      setViewedProfileError("");
+      setViewedProfile(null);
+
+      try {
+        const profile = await api.getUserProfile(viewedProfileId);
+
+        if (active) {
+          setViewedProfile(profile);
+        }
+      } catch (error) {
+        if (active) {
+          setViewedProfileError(
+            error instanceof Error
+              ? error.message
+              : "Unable to load this developer's profile.",
+          );
+        }
+      } finally {
+        if (active) {
+          setViewedProfileLoading(false);
+        }
+      }
+    };
+
+    void loadViewedProfile();
+
+    return () => {
+      active = false;
+    };
+  }, [screen, viewedProfileId]);
 
   const openAuth = (mode: "login" | "register") => {
     setAuthMode(mode);
@@ -596,12 +1046,284 @@ export default function DevConnect() {
     }
   };
 
-  const connect = (id: number) =>
-    setFollowing((current) =>
-      current.includes(id)
-        ? current.filter((item) => item !== id)
-        : [...current, id],
+  const bookmark = async (id: number) => {
+    if (!sessionUser) {
+      openAuth("login");
+      setNotice("Sign in to bookmark community posts.");
+      return;
+    }
+
+    if (bookmarkingPostIds.includes(id)) return;
+
+    const target = posts.find((post) => post.id === id);
+    if (!target) return;
+
+    setBookmarkingPostIds((current) => [...current, id]);
+
+    try {
+      const response = target.bookmarked
+        ? await api.unbookmarkPost(id)
+        : await api.bookmarkPost(id);
+
+      setPosts((current) =>
+        current.map((post) =>
+          post.id === id
+            ? {
+                ...post,
+                bookmarked: !target.bookmarked,
+                bookmarks:
+                  response.bookmarks_count ?? post.bookmarks,
+              }
+            : post,
+        ),
+      );
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? `Unable to update bookmark: ${error.message}`
+          : "Unable to update bookmark.",
+      );
+
+      window.setTimeout(() => setNotice(""), 3500);
+    } finally {
+      setBookmarkingPostIds((current) =>
+        current.filter((postId) => postId !== id),
+      );
+    }
+  };
+
+  const loadComments = async (postId: number) => {
+    if (loadingCommentsFor.includes(postId)) return;
+
+    setLoadingCommentsFor((current) => [...current, postId]);
+    setCommentErrors((current) => ({
+      ...current,
+      [postId]: "",
+    }));
+
+    try {
+      const comments = await api.getComments(postId);
+
+      setCommentsByPost((current) => ({
+        ...current,
+        [postId]: comments,
+      }));
+    } catch (error) {
+      setCommentErrors((current) => ({
+        ...current,
+        [postId]:
+          error instanceof Error
+            ? error.message
+            : "Unable to load comments.",
+      }));
+    } finally {
+      setLoadingCommentsFor((current) =>
+        current.filter((id) => id !== postId),
+      );
+    }
+  };
+
+  const toggleComments = async (postId: number) => {
+    const isExpanded = expandedCommentsFor.includes(postId);
+
+    if (isExpanded) {
+      setExpandedCommentsFor((current) =>
+        current.filter((id) => id !== postId),
+      );
+      return;
+    }
+
+    setExpandedCommentsFor((current) => [...current, postId]);
+
+    if (!commentsByPost[postId]) {
+      await loadComments(postId);
+    }
+  };
+
+  const submitComment = async (postId: number) => {
+    if (!sessionUser) {
+      openAuth("login");
+      setNotice("Sign in to comment on community posts.");
+      return;
+    }
+
+    const content = (commentDrafts[postId] || "").trim();
+
+    if (!content) {
+      setCommentErrors((current) => ({
+        ...current,
+        [postId]: "Write a comment before submitting.",
+      }));
+      return;
+    }
+
+    if (submittingCommentFor.includes(postId)) return;
+
+    setSubmittingCommentFor((current) => [...current, postId]);
+    setCommentErrors((current) => ({
+      ...current,
+      [postId]: "",
+    }));
+
+    try {
+      const newComment = await api.createComment({
+        post: postId,
+        content,
+      });
+
+      setCommentsByPost((current) => ({
+        ...current,
+        [postId]: [...(current[postId] || []), newComment],
+      }));
+
+      setPosts((current) =>
+        current.map((post) =>
+          post.id === postId
+            ? { ...post, comments: post.comments + 1 }
+            : post,
+        ),
+      );
+
+      setCommentDrafts((current) => ({
+        ...current,
+        [postId]: "",
+      }));
+    } catch (error) {
+      setCommentErrors((current) => ({
+        ...current,
+        [postId]:
+          error instanceof Error
+            ? error.message
+            : "Unable to submit comment.",
+      }));
+    } finally {
+      setSubmittingCommentFor((current) =>
+        current.filter((id) => id !== postId),
+      );
+    }
+  };
+
+  const deleteComment = async (postId: number, commentId: number) => {
+    try {
+      await api.deleteComment(commentId);
+
+      setCommentsByPost((current) => ({
+        ...current,
+        [postId]: (current[postId] || []).filter(
+          (comment) => comment.id !== commentId,
+        ),
+      }));
+
+      setPosts((current) =>
+        current.map((post) =>
+          post.id === postId
+            ? { ...post, comments: Math.max(0, post.comments - 1) }
+            : post,
+        ),
+      );
+    } catch (error) {
+      setCommentErrors((current) => ({
+        ...current,
+        [postId]:
+          error instanceof Error
+            ? error.message
+            : "Unable to delete comment.",
+      }));
+    }
+  };
+
+  const likeComment = async (postId: number, commentId: number) => {
+    if (!sessionUser) {
+      openAuth("login");
+      setNotice("Sign in to react to comments.");
+      return;
+    }
+
+    if (likingCommentIds.includes(commentId)) return;
+
+    const comment = (commentsByPost[postId] || []).find(
+      (item) => item.id === commentId
     );
+
+    if (!comment) return;
+
+    setLikingCommentIds((current) => [...current, commentId]);
+    setCommentErrors((current) => ({ ...current, [postId]: "" }));
+
+    try {
+      const response = comment.is_liked
+        ? await api.unlikeComment(commentId)
+        : await api.likeComment(commentId);
+
+      setCommentsByPost((current) => ({
+        ...current,
+        [postId]: (current[postId] || []).map((item) =>
+          item.id === commentId
+            ? {
+                ...item,
+                likes_count: response.likes_count,
+                is_liked: !comment.is_liked,
+              }
+            : item
+        ),
+      }));
+    } catch (error) {
+      setCommentErrors((current) => ({
+        ...current,
+        [postId]:
+          error instanceof Error
+            ? error.message
+            : "Unable to update comment reaction.",
+      }));
+    } finally {
+      setLikingCommentIds((current) =>
+        current.filter((id) => id !== commentId)
+      );
+    }
+  };
+
+  const connectingUserIds = useRef<number[]>([]);
+
+  const connect = async (id: number) => {
+    if (!sessionUser) {
+      openAuth("login");
+      setNotice("Sign in to follow community members.");
+      return;
+    }
+
+    if (connectingUserIds.current.includes(id)) return;
+
+    const isFollowing = following.includes(id);
+
+    connectingUserIds.current = [...connectingUserIds.current, id];
+
+    try {
+      if (isFollowing) {
+        await api.unfollowUser(id);
+
+        setFollowing((current) =>
+          current.filter((userId) => userId !== id),
+        );
+      } else {
+        await api.followUser(id);
+
+        setFollowing((current) =>
+          current.includes(id) ? current : [...current, id],
+        );
+      }
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? `Unable to update follow status: ${error.message}`
+          : "Unable to update follow status.",
+      );
+
+      window.setTimeout(() => setNotice(""), 3500);
+    } finally {
+      connectingUserIds.current =
+        connectingUserIds.current.filter((userId) => userId !== id);
+    }
+  };
 
   const publish = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -744,6 +1466,56 @@ export default function DevConnect() {
     }
   };
 
+  const markNotificationRead = async (id: number) => {
+    try {
+      await api.markNotificationRead(id);
+
+      setNotifications((current) =>
+        current.map((notification) =>
+          notification.id === id
+            ? { ...notification, is_read: true }
+            : notification,
+        ),
+      );
+
+      setUnreadCount((current) => Math.max(0, current - 1));
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? `Unable to mark notification as read: ${error.message}`
+          : "Unable to mark notification as read.",
+      );
+
+      window.setTimeout(() => setNotice(""), 3500);
+    }
+  };
+
+  const markAllNotificationsRead = async () => {
+    try {
+      await api.markAllNotificationsRead();
+
+      setNotifications((current) =>
+        current.map((notification) => ({
+          ...notification,
+          is_read: true,
+        })),
+      );
+
+      setUnreadCount(0);
+      setNotice("All notifications marked as read.");
+
+      window.setTimeout(() => setNotice(""), 3500);
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? `Unable to mark all notifications as read: ${error.message}`
+          : "Unable to mark all notifications as read.",
+      );
+
+      window.setTimeout(() => setNotice(""), 3500);
+    }
+  };
+
   const navItems = (
     <>
       {nav.map((item) => (
@@ -760,9 +1532,9 @@ export default function DevConnect() {
           <item.icon size={17} />
           {item.label}
 
-          {item.id === "notifications" && (
+          {item.id === "notifications" && unreadCount > 0 && (
             <span className="ml-auto rounded-full bg-[#ed7288] px-1.5 py-0.5 text-[9px] text-white">
-              2
+              {unreadCount > 99 ? "99+" : unreadCount}
             </span>
           )}
         </button>
@@ -795,7 +1567,7 @@ export default function DevConnect() {
               <input
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search developers or skills"
+                placeholder="Search developers and posts"
                 className="h-10 w-full rounded-xl border border-[#30374a] bg-[#1b2130] pl-9 pr-3 text-sm outline-none placeholder:text-[#778197] focus:border-[#706BFF]"
               />
             </div>
@@ -910,12 +1682,14 @@ export default function DevConnect() {
               </div>
 
               <p className="mt-4 text-[11px] text-[#7d879a]">
-                Frontend prototype · Sample profiles and interactions only
+                Connect with developers and explore the community.
               </p>
             </div>
 
             <div className="relative mt-14 grid gap-3 sm:grid-cols-3">
-              {developers.slice(0, 3).map((person, index) => (
+              {databaseDevelopers
+                .filter((developer) => developer.id !== sessionUser?.id)
+                .slice(0, 3).map((person, index) => (
                 <div
                   key={person.id}
                   className={cx(
@@ -1141,6 +1915,37 @@ export default function DevConnect() {
                   : "Create account"}
             </button>
 
+            {authMode === "login" && (
+              <>
+                <div className="flex items-center gap-3 py-1">
+                  <div className="h-px flex-1 bg-[#343c50]" />
+                  <span className="text-[10px] uppercase tracking-wider text-[#7c879b]">
+                    Or continue with
+                  </span>
+                  <div className="h-px flex-1 bg-[#343c50]" />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.location.assign(
+                      "http://127.0.0.1:8000/api/auth/login/github/",
+                    );
+                  }}
+                  className="flex h-11 w-full items-center justify-center gap-3 rounded-lg border border-[#343c50] bg-[#111520] text-sm font-semibold text-white transition-colors hover:bg-[#252d3e]"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    className="h-5 w-5 fill-current"
+                  >
+                    <path d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.55.1.76-.24.76-.54v-2.1c-3.1.67-3.76-1.32-3.76-1.32-.5-1.29-1.24-1.63-1.24-1.63-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15 1 1.7 2.62 1.21 3.26.93.1-.72.39-1.21.71-1.49-2.48-.28-5.09-1.24-5.09-5.52 0-1.22.44-2.22 1.15-3-.12-.28-.5-1.42.11-2.96 0 0 .94-.3 3.05 1.15a10.6 10.6 0 0 1 5.56 0c2.11-1.45 3.05-1.15 3.05-1.15.61 1.54.23 2.68.11 2.96.72.78 1.15 1.78 1.15 3 0 4.29-2.62 5.24-5.11 5.52.4.35.76 1.03.76 2.08v3.06c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z" />
+                  </svg>
+                  Continue with GitHub
+                </button>
+              </>
+            )}
+
             <p className="text-center text-[10px] text-[#7c879b]">
               Your account is managed by the DevConnect backend.
             </p>
@@ -1294,7 +2099,29 @@ export default function DevConnect() {
                         key={post.id}
                         post={post}
                         onLike={like}
+                        onBookmark={bookmark}
                         liking={likingPostIds.includes(post.id)}
+                        onLikeComment={(commentId) => likeComment(post.id, commentId)}
+                        likingCommentIds={likingCommentIds}
+                        bookmarking={bookmarkingPostIds.includes(post.id)}
+                        onToggleComments={toggleComments}
+                        onSubmitComment={submitComment}
+                        onDeleteComment={(commentId) =>
+                          deleteComment(post.id, commentId)
+                        }
+                        currentUserId={sessionUser?.id ?? null}
+                        commentDraft={commentDrafts[post.id] || ""}
+                        onCommentDraftChange={(id, value) =>
+                          setCommentDrafts((current) => ({
+                            ...current,
+                            [id]: value,
+                          }))
+                        }
+                        comments={commentsByPost[post.id] || []}
+                        commentsExpanded={expandedCommentsFor.includes(post.id)}
+                        commentsLoading={loadingCommentsFor.includes(post.id)}
+                        commentSubmitting={submittingCommentFor.includes(post.id)}
+                        commentError={commentErrors[post.id] || ""}
                       />
                     ))}
                   </div>
@@ -1313,7 +2140,9 @@ export default function DevConnect() {
                     </div>
 
                     <div className="mt-5 space-y-4">
-                      {developers.slice(0, 3).map((developer) => (
+                      {databaseDevelopers
+                        .filter((developer) => developer.id !== sessionUser?.id)
+                        .slice(0, 3).map((developer) => (
                         <div
                           key={developer.id}
                           className="flex items-center gap-3"
@@ -1338,6 +2167,179 @@ export default function DevConnect() {
                     </div>
                   </aside>
                 </div>
+              </>
+            )}
+
+
+
+            {screen === "search" && (
+              <>
+                <Title
+                  label="Explore DevConnect"
+                  title="Search"
+                  text="Find developers, explore their skills, and discover community posts."
+                />
+
+                <div className="mb-6">
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        go("search");
+                      }
+                    }}
+                    placeholder="Search developers and posts"
+                    className="w-full rounded-xl border border-[#343c50] bg-[#191f2d] px-4 py-3 text-sm text-white outline-none focus:border-[#706BFF]"
+                  />
+                </div>
+
+                {!search.trim() ? (
+                  <p className="py-10 text-center text-sm text-[#929caf]">
+                    Enter a name, skill, keyword, or topic to search.
+                  </p>
+                ) : (
+                  <div className="space-y-8">
+                    <section>
+                      <h2 className="mb-4 text-lg font-semibold text-white">
+                        Developers ({searchResults.developers.length})
+                      </h2>
+
+                      {developersLoading ? (
+                        <p className="text-sm text-[#929caf]">
+                          Loading developers...
+                        </p>
+                      ) : developersError ? (
+                        <p className="text-sm text-red-400">
+                          Unable to load developers: {developersError}
+                        </p>
+                      ) : searchResults.developers.length > 0 ? (
+                        <div className="grid gap-4 md:grid-cols-2">
+                          {searchResults.developers.map((developer) => (
+                            <article
+                              key={developer.id}
+                              className="rounded-xl border border-[#2c3345] bg-[#191f2d] p-5"
+                            >
+                              <div className="flex items-center gap-3">
+                                {developer.avatar ? (
+                                  <img
+                                    src={developer.avatar}
+                                    alt={developer.name}
+                                    className="h-12 w-12 rounded-full object-cover"
+                                  />
+                                ) : (
+                                  <div className="grid h-12 w-12 place-items-center rounded-full bg-[#706BFF] font-bold text-white">
+                                    {developer.name[0]?.toUpperCase() || "?"}
+                                  </div>
+                                )}
+
+                                <div className="min-w-0">
+                                  <h3 className="font-semibold text-white">
+                                    {developer.name}
+                                  </h3>
+                                  {developer.username && (
+                                    <p className="text-xs text-[#929caf]">
+                                      @{developer.username}
+                                    </p>
+                                  )}
+                                  <p className="text-xs text-[#aaa5ff]">
+                                    {developer.role}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <p className="mt-3 text-sm text-[#c0c7d5]">
+                                {developer.bio || "No biography provided."}
+                              </p>
+
+                              <p className="mt-2 text-xs text-[#929caf]">
+                                {developer.location || "Location not specified"}
+                              </p>
+
+                              <div className="mt-3 flex flex-wrap gap-2">
+                                {developer.skills.map((item) => (
+                                  <span
+                                    key={item}
+                                    className="rounded-full bg-[#292e43] px-2.5 py-1 text-xs text-[#c7caff]"
+                                  >
+                                    {item}
+                                  </span>
+                                ))}
+                              </div>
+
+                              <button
+                                onClick={() => openDeveloperProfile(developer.id)}
+                                className="mt-4 rounded-lg border border-[#3c4559] px-4 py-2 text-xs font-semibold text-white hover:bg-[#292e43]"
+                              >
+                                View profile
+                              </button>
+                            </article>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-sm text-[#929caf]">
+                          No matching developers found.
+                        </p>
+                      )}
+                    </section>
+
+                    <section>
+                      <h2 className="mb-4 text-lg font-semibold text-white">
+                        Community posts ({searchResults.posts.length})
+                      </h2>
+
+                      {feedLoading ? (
+                        <p className="text-sm text-[#929caf]">
+                          Loading community posts...
+                        </p>
+                      ) : feedError ? (
+                        <p className="text-sm text-red-400">
+                          Unable to load community posts: {feedError}
+                        </p>
+                      ) : searchResults.posts.length > 0 ? (
+                        <div className="space-y-4">
+                          {searchResults.posts.map((post) => (
+                            <article
+                              key={post.id}
+                              className="rounded-xl border border-[#2c3345] bg-[#191f2d] p-5"
+                            >
+                              <h3 className="font-semibold text-white">
+                                {post.title || "Community post"}
+                              </h3>
+
+                              <p className="mt-2 text-xs text-[#aaa5ff]">
+                                By {post.author.name}
+                                {post.author.username
+                                  ? ` (@${post.author.username})`
+                                  : ""}
+                              </p>
+
+                              <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-[#c0c7d5]">
+                                {post.content}
+                              </p>
+
+                              <div className="mt-3 flex flex-wrap gap-2">
+                                {post.tags.map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="rounded-full bg-[#292e43] px-2.5 py-1 text-xs text-[#c7caff]"
+                                  >
+                                    #{tag}
+                                  </span>
+                                ))}
+                              </div>
+                            </article>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-sm text-[#929caf]">
+                          No matching community posts found.
+                        </p>
+                      )}
+                    </section>
+                  </div>
+                )}
               </>
             )}
 
@@ -1372,11 +2374,11 @@ export default function DevConnect() {
                     className="h-11 rounded-xl border border-[#30374a] bg-[#1b2130] px-4 text-sm text-[#d1d6e0]"
                   >
                     <option>All skills</option>
-                    {["Python", "React", "TypeScript", "AWS"].map(
-                      (item) => (
-                        <option key={item}>{item}</option>
-                      ),
-                    )}
+                    {availableSkills.map((item) => (
+                      <option key={item} value={item}>
+                        {item}
+                      </option>
+                    ))}
                   </select>
 
                   <button
@@ -1390,7 +2392,15 @@ export default function DevConnect() {
                   </button>
                 </div>
 
-                {filtered.length ? (
+                {developersLoading ? (
+                  <p className="py-10 text-center text-sm text-[#929bad]">
+                    Loading developers...
+                  </p>
+                ) : developersError ? (
+                  <p role="alert" className="py-10 text-center text-sm text-red-400">
+                    {developersError}
+                  </p>
+                ) : filtered.length ? (
                   <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                     {filtered.map((user) => (
                       <ProfileCard
@@ -1417,7 +2427,9 @@ export default function DevConnect() {
                 )}
 
                 <p className="mt-5 text-center text-[10px] text-[#768196]">
-                  Sample profiles · No backend connection configured
+                  {developersLoading
+                    ? "Loading community members..."
+                    : `${databaseDevelopers.length} registered community members`}
                 </p>
               </>
             )}
@@ -1464,7 +2476,29 @@ export default function DevConnect() {
                       key={post.id}
                       post={post}
                       onLike={like}
+                      onBookmark={bookmark}
+                      onLikeComment={(commentId) => likeComment(post.id, commentId)}
+                      likingCommentIds={likingCommentIds}
                       liking={likingPostIds.includes(post.id)}
+                      bookmarking={bookmarkingPostIds.includes(post.id)}
+                      onToggleComments={toggleComments}
+                      onSubmitComment={submitComment}
+                      onDeleteComment={(commentId) =>
+                        deleteComment(post.id, commentId)
+                      }
+                      currentUserId={sessionUser?.id ?? null}
+                      commentDraft={commentDrafts[post.id] || ""}
+                      onCommentDraftChange={(id, value) =>
+                        setCommentDrafts((current) => ({
+                          ...current,
+                          [id]: value,
+                        }))
+                      }
+                      comments={commentsByPost[post.id] || []}
+                      commentsExpanded={expandedCommentsFor.includes(post.id)}
+                      commentsLoading={loadingCommentsFor.includes(post.id)}
+                      commentSubmitting={submittingCommentFor.includes(post.id)}
+                      commentError={commentErrors[post.id] || ""}
                     />
                   ))}
                 </div>
@@ -1669,8 +2703,7 @@ export default function DevConnect() {
                         </button>
 
                         <p className="text-[10px] text-[#8590a4]">
-                          Profile edits are temporary and are not sent to
-                          Django or saved.
+                          Your profile changes are saved to your DevConnect account.
                         </p>
                       </div>
                     ) : (
@@ -1873,62 +2906,237 @@ export default function DevConnect() {
               </>
             )}
 
-            {screen === "notifications" && (
+            {screen === "public-profile" && (
               <>
                 <Title
-                  label="Stay in the loop"
-                  title="Notifications"
-                  text="Recent activity from your developer network."
+                  label="Developer profile"
+                  title={viewedProfile?.username || "Public profile"}
+                  text="Professional information and areas of expertise."
                 />
 
-                <div className="mb-4 flex justify-end">
-                  <button
-                    onClick={() => setReadAll(true)}
-                    className="text-xs font-semibold text-[#aaa5ff]"
-                  >
-                    Mark all as read
-                  </button>
-                </div>
+                {viewedProfileLoading ? (
+                  <p className="py-8 text-center text-sm text-[#929caf]">
+                    Loading developer profile...
+                  </p>
+                ) : viewedProfileError ? (
+                  <p className="py-8 text-center text-sm text-red-400">
+                    {viewedProfileError}
+                  </p>
+                ) : viewedProfile ? (
+                  <div className="overflow-hidden rounded-2xl border border-[#2c3345] bg-[#191f2d]">
+                    <div className="h-32 border-b border-[#34374d] bg-[#24243a]" />
 
-                <div className="overflow-hidden rounded-2xl border border-[#2b3244] bg-[#191f2d]">
-                  {mockNotifications.map((notification) => (
-                    <div
-                      key={notification.name}
+                    <div className="p-5 sm:p-8">
+                      <div className="flex items-center gap-4">
+                        {viewedProfile.avatar ? (
+                          <img
+                            src={viewedProfile.avatar}
+                            alt={viewedProfile.username}
+                            className="h-20 w-20 rounded-full object-cover"
+                          />
+                        ) : (
+                          <div className="grid h-20 w-20 place-items-center rounded-full bg-[#706BFF] text-xl font-bold text-white">
+                            {(viewedProfile.first_name ||
+                              viewedProfile.username ||
+                              "?")[0].toUpperCase()}
+                          </div>
+                        )}
+
+                        <div>
+                          <h2 className="text-xl font-bold text-white">
+                            {[viewedProfile.first_name, viewedProfile.last_name]
+                              .filter(Boolean)
+                              .join(" ") || viewedProfile.username}
+                          </h2>
+                          <p className="mt-1 text-sm text-[#929caf]">
+                            @{viewedProfile.username}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-7 space-y-5">
+                        <div>
+                          <h3 className="text-xs font-semibold uppercase tracking-wide text-[#929caf]">
+                            Professional role
+                          </h3>
+                          <p className="mt-2 text-sm text-white">
+                            {viewedProfile.profile?.job_title || "Not specified"}
+                            {viewedProfile.profile?.company
+                              ? ` at ${viewedProfile.profile.company}`
+                              : ""}
+                          </p>
+                        </div>
+
+                        <div>
+                          <h3 className="text-xs font-semibold uppercase tracking-wide text-[#929caf]">
+                            Location
+                          </h3>
+                          <p className="mt-2 text-sm text-white">
+                            {viewedProfile.location || "Not specified"}
+                          </p>
+                        </div>
+
+                        <div>
+                          <h3 className="text-xs font-semibold uppercase tracking-wide text-[#929caf]">
+                            About
+                          </h3>
+                          <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-[#c0c7d5]">
+                            {viewedProfile.bio || "No biography provided."}
+                          </p>
+                        </div>
+
+                        <div>
+                          <h3 className="text-xs font-semibold uppercase tracking-wide text-[#929caf]">
+                            Skills
+                          </h3>
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            {(viewedProfile.profile?.skills || []).length > 0 ? (
+                              viewedProfile.profile!.skills!.map((item) => (
+                                <span
+                                  key={item}
+                                  className="rounded-full bg-[#292e43] px-3 py-1 text-xs text-[#c7caff]"
+                                >
+                                  {item}
+                                </span>
+                              ))
+                            ) : (
+                              <p className="text-sm text-[#929caf]">
+                                No skills listed.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        onClick={() => go("search")}
+                        className="mt-8 rounded-lg border border-[#3c4559] px-4 py-2 text-xs font-semibold text-white"
+                      >
+                        Back to Search
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="py-8 text-center text-sm text-[#929caf]">
+                    No developer profile is currently selected.
+                  </p>
+                )}
+              </>
+            )}
+
+            {screen === "snippets" && (
+              <Snippets
+                isAuthenticated={Boolean(sessionUser)}
+                currentUserId={sessionUser?.id ?? null}
+                onRequireAuth={() => go("auth")}
+              />
+            )}
+
+            {screen === "notifications" && (
+  <>
+              <Title
+                label="Stay in the loop"
+                title="Notifications"
+                text="Recent activity from your developer network."
+              />
+
+              <div className="mb-4 flex justify-end">
+                <button
+                  onClick={markAllNotificationsRead}
+                  disabled={unreadCount === 0}
+                  className="text-xs font-semibold text-[#aaa5ff] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Mark all as read
+                </button>
+              </div>
+
+              <div className="overflow-hidden rounded-2xl border border-[#2b3244] bg-[#191f2d]">
+                {notificationsLoading ? (
+                  <p className="px-5 py-8 text-center text-sm text-[#8b95a8]">
+                    Loading notifications...
+                  </p>
+                ) : notificationsError ? (
+                  <p className="px-5 py-8 text-center text-sm text-red-400">
+                    {notificationsError}
+                  </p>
+                ) : notifications.length === 0 ? (
+                  <p className="px-5 py-8 text-center text-sm text-[#8b95a8]">
+                    You don't have any notifications yet.
+                  </p>
+                ) : (
+                  notifications.map((notification) => (
+                    <button
+                      type="button"
+                      key={notification.id}
+                      onClick={() => {
+                        if (!notification.is_read) {
+                          void markNotificationRead(notification.id);
+                        }
+                      }}
                       className={cx(
-                        "flex items-center gap-4 border-b border-[#2b3244] px-5 py-5 last:border-0",
-                        notification.unread &&
-                          !readAll &&
-                          "bg-[#706BFF]/[.07]",
+                        "flex w-full items-center gap-4 border-b border-[#2b3244] px-5 py-5 text-left last:border-0",
+                        !notification.is_read && "bg-[#706BFF]/[.07]",
                       )}
                     >
-                      <img
-                        src={notification.avatar}
-                        alt=""
-                        className="h-11 w-11 rounded-full object-cover"
-                      />
+                      {notification.sender?.avatar ? (
+                        <img
+                          src={notification.sender.avatar}
+                          alt=""
+                          className="h-11 w-11 shrink-0 rounded-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#292f43] text-[#aaa5ff]">
+                          <Bell size={18} />
+                        </div>
+                      )}
 
-                      <div className="flex-1 text-sm text-[#cbd1dd]">
-                        <b className="text-white">
-                          {notification.name}
-                        </b>{" "}
-                        {notification.action}
+                      <div className="min-w-0 flex-1 text-sm text-[#cbd1dd]">
+                        <p>
+                          <b className="text-white">
+                            {notification.sender?.username || notification.title}
+                          </b>
+                          {notification.sender && notification.title
+                            ? ` — ${notification.title}`
+                            : ""}
+                        </p>
+
+                        <p className="mt-1 text-xs leading-5 text-[#aab3c3]">
+                          {notification.message}
+                        </p>
+
                         <p className="mt-1 text-[10px] text-[#7f899d]">
-                          {notification.time}
+                          {notification.time_ago}
                         </p>
                       </div>
 
-                      {notification.unread && !readAll && (
-                        <span className="h-2 w-2 rounded-full bg-[#aaa5ff]" />
+                      {!notification.is_read && (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-[#aaa5ff]" />
                       )}
-                    </div>
-                  ))}
-                </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            </>
+          )}
 
-                <p className="mt-4 text-center text-[10px] text-[#788297]">
-                  Example notifications · Mock data
+          {screen === "messages" && (
+            sessionUser ? (
+              <Messaging currentUserId={sessionUser.id} />
+            ) : (
+              <div className="rounded-2xl border border-[#2b3244] bg-[#191f2d] p-8 text-center">
+                <p className="text-sm text-[#cbd1dd]">
+                  Please sign in to access your messages.
                 </p>
-              </>
-            )}
+                <button
+                  type="button"
+                  onClick={() => openAuth("login")}
+                  className="mt-4 rounded-xl bg-[#706BFF] px-5 py-2 text-sm font-semibold text-white"
+                >
+                  Sign in
+                </button>
+              </div>
+            )
+          )}
           </main>
 
           <aside className="hidden w-[250px] shrink-0 pt-9 xl:block">
@@ -1938,12 +3146,15 @@ export default function DevConnect() {
               </h2>
 
               <div className="mt-5 space-y-4">
-                {developers.slice(0, 3).map((developer) => (
-                  <div
-                    key={developer.id}
-                    className="flex items-center gap-3"
-                  >
-                    <Avatar user={developer} size="sm" />
+                {databaseDevelopers
+                  .filter((developer) => developer.id !== sessionUser?.id)
+                  .slice(0, 3)
+                  .map((developer) => (
+                    <div
+                      key={developer.id}
+                      className="flex items-center gap-3"
+                    >
+                      <Avatar user={developer} size="sm" />
 
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-xs font-semibold text-white">
@@ -1974,9 +3185,7 @@ export default function DevConnect() {
             </div>
 
             <p className="px-2 pt-5 text-[10px] leading-5 text-[#687388]">
-              DevConnect prototype
-              <br />
-              All profile and feed data is sample content.
+              Community profiles and posts are loaded from the DevConnect backend.
             </p>
           </aside>
         </div>
